@@ -143,6 +143,7 @@ def cmd_push(cfg):
     edited = os.path.join(latest, "edited.ab")
     if not os.path.isfile(edited):
         sys.exit("no edited.ab; run 'edit' first")
+    adb.force_stop(app_id(cfg))
     adb.restore(edited, app_id(cfg))
     log = adb.last_restore_log()
     if adb.restore_ok(log):
