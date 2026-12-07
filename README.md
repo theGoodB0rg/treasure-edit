@@ -97,6 +97,23 @@ python abctl.py edit nadia patches/full-set.json --set money=50000000
 python abctl.py edit nadia patches/full-set.json --set money=75000000 --add-item 19
 ```
 
+## Nadia+: the in-game companion
+
+Don't know where to go next? **Nadia+** is a second app that runs your installed
+game and adds a compass button: the current objective, plus **Do it for me**
+(plays it out and stops when it's done), **Show the way** (walks you there) and
+**Skip it**. It also has an item/money editor and one-file save backup/restore,
+so no adb round-trips. It reads the game from the original app and never
+modifies it.
+
+```powershell
+pwsh -File companionuild.ps1 -Install
+python abctl.py fetch      # then:
+python abctl.py saves      # -> nadia-plus-saves.json; in Nadia+: Saves -> Restore from a file
+```
+
+How it works, and its limits: [companion/README.md](companion/README.md).
+
 ## Commands
 
 | command | purpose |
@@ -106,6 +123,7 @@ python abctl.py edit nadia patches/full-set.json --set money=75000000 --add-item
 | `push`  | force-stop app, `adb restore`, report logcat result |
 | `verify`| decode → re-encode → decode the edited `.ab`; re-fetch guidance |
 | `diff`  | `abctl.py diff <a.ab> <b.ab>` → field-level before/after |
+| `saves` | turn the last fetch into a Nadia+ save file |
 
 ## Other RPGM MV games?
 
@@ -122,10 +140,12 @@ patches/full-set.json        data-driven edit values
 src/container/               python: .ab read/write, faithful tar rebuild, adb
 src/codec/                   node: LZString + JsonEx (@a/@c) encode/decode
 src/storage/                 node: classic-level read/copy/write
-src/model/                   node: semantic patch resolution (money/kamasutra/items)
+src/model/                   node: semantic patch resolution (money/kamasutra/items),
+                             shared by the CLI and the Nadia+ companion
 src/cli/                     abctl entry point + apply_patch.js + diff.js
 tests/                       pytest + node codec roundtrip + golden fixtures
 fixtures/                    genuine backup + the known-good edited backup
+companion/                   Nadia+ app: quest analyzer, in-game plugin, Android shell
 ```
 
 ## Caveats & hard-won rules
