@@ -64,7 +64,7 @@ function summary(save, cfg) {
   const save = rpgmv.decodeSave(entries.get(slotHex));
   const before = summary(save, cfg);
 
-  model.apply(patch, save, cfg);
+  model.apply(patch, model.saveStore(save), cfg);
 
   const after = summary(save, cfg);
   entries.set(slotHex, rpgmv.encodeSave(save));

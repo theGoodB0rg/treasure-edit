@@ -3,6 +3,7 @@
     python -m abctl fetch  [app]                     pull current save off the device
     python -m abctl edit   <patch.json> [app]        build an edited .ab from the last fetch
     python -m abctl push   [app]                     restore the edited .ab (user confirms on device)
+    python -m abctl saves  [app]                     turn the last fetch into a Nadia+ save file
     python -m abctl verify [app]                     fetch again + diff against the patch (manual launch first)
     python -m abctl diff   <a.ab> <b.ab> [app]        show leveldb/JSON differences between two backups
 
@@ -72,18 +73,12 @@ def cmd_fetch(cfg):
     return abfile
 
 
-def cmd_edit(cfg, patch_path, overrides):
-    latest = latest_fetch(cfg["app"]["id"])
-    if not latest:
-        sys.exit("no fetch yet; run 'fetch' first")
-    src_ab = os.path.join(latest, "source.ab")
-    src_ldb = os.path.join(latest, "ldb_orig")
-    mod_ldb = os.path.join(latest, "ldb_mod")
-
-    # extract leveldb from source
+def extract_ldb(cfg, fetch_dir):
+    """Unpack the game's localStorage leveldb from <fetch_dir>/source.ab into ldb_orig."""
     import io
     import tarfile
-    import zlib
+    src_ab = os.path.join(fetch_dir, "source.ab")
+    src_ldb = os.path.join(fetch_dir, "ldb_orig")
     tar_bytes = abmod.read_payload(src_ab)
     tf = tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:")
     ldb_rel = cfg["leveldb"]["rel_path"]
@@ -103,6 +98,19 @@ def cmd_edit(cfg, patch_path, overrides):
             else:
                 os.makedirs(target, exist_ok=True)
     tf.close()
+    return src_ldb
+
+
+def cmd_edit(cfg, patch_path, overrides):
+    latest = latest_fetch(cfg["app"]["id"])
+    if not latest:
+        sys.exit("no fetch yet; run 'fetch' first")
+    src_ab = os.path.join(latest, "source.ab")
+    src_ldb = os.path.join(latest, "ldb_orig")
+    mod_ldb = os.path.join(latest, "ldb_mod")
+
+    extract_ldb(cfg, latest)
+    ldb_rel = cfg["leveldb"]["rel_path"]
 
     # apply overrides to patch
     patch = json.load(open(patch_path, encoding="utf-8"))
@@ -134,6 +142,19 @@ def cmd_edit(cfg, patch_path, overrides):
     out_ab = os.path.join(latest, "edited.ab")
     rebuild_to_ab(src_ab, mod_ldb, ldb_rel, out_ab)
     print(f"built {out_ab}")
+
+
+def cmd_saves(cfg):
+    """Turn the latest fetch into a Nadia+ save file (Saves -> Restore from a file)."""
+    latest = latest_fetch(cfg["app"]["id"])
+    if not latest:
+        sys.exit("no fetch yet; run 'fetch' first")
+    src_ldb = extract_ldb(cfg, latest)
+    out = os.path.join(latest, "nadia-plus-saves.json")
+    r = run_node([os.path.join(REPO_ROOT, "src", "cli", "export-saves.js"), src_ldb, out])
+    print(r.stdout.strip() or r.stderr.strip())
+    if r.returncode != 0:
+        sys.exit("export failed")
 
 
 def cmd_push(cfg):
@@ -186,7 +207,7 @@ def cmd_diff(cfg, a, b):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="abctl")
-    p.add_argument("command", choices=["fetch", "edit", "push", "verify", "diff"])
+    p.add_argument("command", choices=["fetch", "edit", "push", "verify", "diff", "saves"])
     p.add_argument("app", nargs="?", default=None)
     p.add_argument("patch", nargs="?", default=None)
     p.add_argument("--set", action="append", default=[], dest="set")
@@ -207,6 +228,8 @@ def main(argv=None):
     cfg = load_cfg(args.app or "nadia")
     if args.command == "fetch":
         cmd_fetch(cfg)
+    elif args.command == "saves":
+        cmd_saves(cfg)
     elif args.command == "edit":
         if not args.patch:
             args.patch = os.path.join(PATCH_DIR, "full-set.json")
