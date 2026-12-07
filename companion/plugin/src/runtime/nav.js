@@ -1,0 +1,95 @@
+'use strict';
+// Navigation: tile paths on the current map and routes across maps.
+/* global $gameMap, $gamePlayer */
+
+const DIRS = [2, 4, 6, 8];
+const DX = { 2: 0, 4: -1, 6: 1, 8: 0 };
+const DY = { 2: 1, 4: 0, 6: 0, 8: -1 };
+const REVERSE = { 2: 8, 4: 6, 6: 4, 8: 2 };
+
+// Breadth-first search from the player to the nearest tile accepted by `isGoal`,
+// using the engine's own passability (tiles, events, through flags).
+// Returns a list of directions, [] when already there, or null.
+function pathTo(isGoal, limit = 40000) {
+  const sx = $gamePlayer.x, sy = $gamePlayer.y, w = $gameMap.width();
+  const key = (x, y) => y * w + x;
+  if (isGoal(sx, sy)) return [];
+  const prev = new Map([[key(sx, sy), null]]);
+  const queue = [[sx, sy]];
+  for (let head = 0; head < queue.length && prev.size < limit; head++) {
+    const [x, y] = queue[head];
+    for (const d of DIRS) {
+      if (!$gamePlayer.canPass(x, y, d)) continue;
+      const nx = $gameMap.roundXWithDirection(x, d), ny = $gameMap.roundYWithDirection(y, d);
+      const k = key(nx, ny);
+      if (prev.has(k)) continue;
+      prev.set(k, [x, y, d]);
+      if (isGoal(nx, ny)) {
+        const dirs = [];
+        for (let p = prev.get(k); p; p = prev.get(key(p[0], p[1]))) dirs.unshift(p[2]);
+        return dirs;
+      }
+      queue.push([nx, ny]);
+    }
+  }
+  return null;
+}
+
+// Goals for reaching a target tile: standing on it (touch events) or next to it,
+// facing it (talking to someone).
+function adjacentGoal(tx, ty) {
+  return (x, y) => DIRS.some((d) => x + DX[d] === tx && y + DY[d] === ty);
+}
+const ontoGoal = (tx, ty) => (x, y) => x === tx && y === ty;
+
+function directionTowards(x, y, tx, ty) {
+  for (const d of DIRS) if (x + DX[d] === tx && y + DY[d] === ty) return d;
+  return 0;
+}
+
+// A free tile beside (tx, ty) for teleporting next to something.
+// Returns {x, y, d}: the tile and the direction that faces the target from it.
+function freeTileNear(tx, ty) {
+  for (const d of [2, 4, 6, 8]) {
+    const x = tx + DX[d], y = ty + DY[d], face = REVERSE[d];
+    if ($gameMap.isValid(x, y) && $gameMap.isPassable(x, y, face) && !$gameMap.eventsXyNt(x, y).length) return { x, y, d: face };
+  }
+  return { x: tx, y: ty, d: 2 };
+}
+
+// Map-to-map links from the quest graph: event pages that transfer the player.
+function buildLinks(graph) {
+  const links = [];
+  for (const [site, v] of graph.fx.tr || []) {
+    if (v.map === undefined) continue;                      // transfer target held in variables
+    const c = graph.conts[graph.sites[site][0]];
+    if (c.t !== 'm' || c.trig > 2 || c.map === v.map) continue;
+    links.push({ site, map: c.map, ev: c.ev, pg: c.pg, x: c.x, y: c.y, trig: c.trig, to: v.map, tx: v.x, ty: v.y });
+  }
+  return links;
+}
+
+// Fewest-hops chain of links from one map to another, or null.
+function route(links, from, to, usable) {
+  if (from === to) return [];
+  const byMap = new Map();
+  for (const l of links) if (usable(l)) (byMap.get(l.map) || byMap.set(l.map, []).get(l.map)).push(l);
+  const prev = new Map([[from, null]]);
+  const queue = [from];
+  for (let head = 0; head < queue.length; head++) {
+    const m = queue[head];
+    for (const l of byMap.get(m) || []) {
+      if (prev.has(l.to)) continue;
+      prev.set(l.to, l);
+      if (l.to === to) {
+        const chain = [];
+        for (let p = l; p; p = prev.get(p.map)) chain.unshift(p);
+        return chain;
+      }
+      queue.push(l.to);
+    }
+  }
+  return null;
+}
+
+module.exports = { pathTo, adjacentGoal, ontoGoal, directionTowards, freeTileNear, buildLinks, route, DX, DY };

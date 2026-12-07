@@ -8,3 +8,8 @@ dist/
 *.egg-info/
 .DS_Store
 Thumbs.db
+
+# Nadia+ build output and local signing key
+companion/android/build/
+companion/android/out/
+companion/android/keystore/
