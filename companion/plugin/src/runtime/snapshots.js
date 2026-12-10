@@ -4,18 +4,21 @@
 /* global DataManager, JsonEx, $gameSystem, $gamePlayer, $gameMap */
 
 const { inGame } = require('./scene');
+const L = require('./log').scope('undo');
 
 const LIMIT = 6;
 const list = [];
 
 function take(label) {
+  L.info('undo point taken', { label });
   list.unshift({ label, at: new Date(), data: JsonEx.stringify(DataManager.makeSaveContents()) });
   list.length = Math.min(list.length, LIMIT);
 }
 
 function restore(index) {
   const snap = list[index];
-  if (!snap || !inGame()) return false;
+  if (!snap || !inGame()) { L.warn('undo point not restored', { index, exists: !!snap, inGame: inGame() }); return false; }
+  L.info('undo point restored', { index, label: snap.label });
   DataManager.extractSaveContents(JsonEx.parse(snap.data));
   $gameSystem.onAfterLoad();
   $gamePlayer.reserveTransfer($gameMap.mapId(), $gamePlayer.x, $gamePlayer.y, $gamePlayer.direction(), 0);

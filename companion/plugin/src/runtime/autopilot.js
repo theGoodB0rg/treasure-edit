@@ -16,11 +16,15 @@
 const C = require('../core/conditions');
 const nav = require('./nav');
 const { inGame } = require('./scene');
+const { createWalker } = require('./walker');
+const log = require('./log');
+
+const L = log.scope('autopilot');
 
 const SETTLE_FRAMES = 20;      // idle frames after a run/transfer before judging the result
 const MAX_TRIES = 3;           // runs of the same event without progress before avoiding it
 const MAX_RUNS = 60;           // safety stop for one objective
-const STUCK_FRAMES = 90;       // frames without movement while walking before re-pathing
+const MAX_WALKS = 4;           // walks to the same place in one objective before treating it as unreachable
 const ROUTE_STALL_FRAMES = 120; // frames a cutscene may wait on a blocked scripted walk
 
 const MODES = {
@@ -31,7 +35,13 @@ const MODES = {
 
 function createAutopilot({ graph, planner, world, quest, control, snapshots, avoid, notify, onFinish }) {
   const links = nav.buildLinks(graph);
+  const walker = createWalker(control);
   let s = null;                // state of the current run, null when idle
+
+  function setPhase(phase, why) {
+    if (s.phase !== phase) L.debug(`phase ${s.phase} -> ${phase}`, why ? { why } : undefined);
+    s.phase = phase;
+  }
 
   const sceneReady = () => inGame() && SceneManager._scene.isActive() &&
     !$gamePlayer.isTransferring() && !SceneManager.isSceneChanging();
@@ -39,25 +49,28 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
 
   function start(mode, opts = {}) {
     if (s) stop('restart');
-    if (!inGame()) return notify('Load a save first.');
+    if (!inGame()) { L.info('start refused: not in game', { mode }); return notify('Load a save first.'); }
     const objective = quest.current();
-    if (!objective || objective.done) return notify('Nothing left to do: you finished this update.');
+    if (!objective || objective.done) { L.info('start refused: nothing to do', { mode }); return notify('Nothing left to do: you finished this update.'); }
     avoid.clear();                                         // failures are per objective
     snapshots.take(`Before “${objective.text.slice(0, 40)}…”`);
     const m = { ...MODES[mode], ...(opts.travel ? { travel: opts.travel } : {}) };
     s = { mode, m, objective, goal: objective.goal, phase: 'plan', wait: 0, runs: 0, tries: new Map(),
-      action: null, walk: null, stall: 0, allowShortcuts: opts.allowShortcuts !== false,
+      action: null, walk: null, walks: new Map(), stall: 0, allowShortcuts: opts.allowShortcuts !== false,
       saved: { skip: graph.skipSwitch ? $gameSwitches.value(graph.skipSwitch) : null, volume: AudioManager.masterVolume } };
     Object.assign(control, { speed: m.speed, autoText: m.autoText, autoChoose: m.autoChoose, choices: [], answers: new Map() });
     if (m.mute) AudioManager.masterVolume = 0;
     if (m.skipScenes && graph.skipSwitch) $gameSwitches.setValue(graph.skipSwitch, true);
     control.onMapUpdate = tick;
+    L.info(`start ${mode}`, { objective: { step: objective.step, text: objective.text }, goal: objective.goal, options: m, allowShortcuts: s.allowShortcuts });
     status(mode === 'guide' ? 'Finding the way…' : 'Working out what to do…');
   }
 
   function stop(reason, extra = {}) {
     if (!s) return;
     const { saved, objective, mode } = s;
+    L[reason === 'done' || reason === 'arrived' || reason === 'stopped' || reason === 'restart' ? 'info' : 'warn'](`stop: ${reason}`,
+      { mode, runs: s.runs, phase: s.phase, action: summary(s.action), ...extra });
     stopWalking();
     Object.assign(control, { speed: 1, autoText: 'off', autoChoose: false, choices: [], answers: new Map() });
     AudioManager.masterVolume = saved.volume;
@@ -67,10 +80,22 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
     onFinish({ reason, mode, objective, next: quest.current(), ...extra });
   }
 
-  const status = (text) => { if (s && s.status !== text) { s.status = text; notify(null, s); } };
+  const status = (text) => { if (s && s.status !== text) { s.status = text; L.debug(`status: ${text}`); notify(null, s); } };
+
+  // A short description of a planned action, for the log.
+  const summary = (a) => a && { type: a.type, site: a.site, entry: a.entry,
+    setup: a.setup && a.setup.length, choices: a.choices && a.choices.length };
 
   // ---------------------------------------------------------------- frame loop
+  // An exception inside the loop must not break the game's frame: log it and stop.
   function tick() {
+    try { step(); } catch (e) {
+      L.error('autopilot crashed', e);
+      try { stop('error', { why: `Something went wrong (${e.message}). The debug log in Tools has the details.` }); } catch (x) { s = null; control.onMapUpdate = null; control.direction = null; }
+    }
+  }
+
+  function step() {
     if (!s || control.paused) return;
     if (!sceneReady()) return;
     if (s.walk) return walkTick();
@@ -108,6 +133,7 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
     const ch = it._waitMode === 'route' && it._character;
     if (!ch || ch.isMoving()) { s.stall = 0; return; }
     if (++s.stall > ROUTE_STALL_FRAMES && ch._moveRoute && !ch._moveRoute.skippable) {
+      L.warn('a scripted walk was blocked; letting it skip the blocked step', { character: ch === $gamePlayer ? 'hero' : ch._eventId, at: [ch.x, ch.y] });
       ch._moveRoute = { ...ch._moveRoute, skippable: true };
       s.stall = 0;
     }
@@ -117,16 +143,18 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
   function planNext() {
     const p = planner.plan(s.goal);
     const a = p.actions[0];
+    L.info('planned', { ok: p.ok, actions: p.actions.length, forced: p.forced && p.forced.length, next: summary(a), avoiding: [...avoid] });
     if (!a) return stop('stuck', { why: 'No way to complete this was found in the game data.' });
     if (a.type === 'force') return shortcut(a.cond, a.ctx);
     const tries = s.tries.get(a.site) || 0;
     if (tries >= MAX_TRIES) {                                      // ran it, nothing changed: try another way
+      L.warn('ran this event without progress; trying another way', { site: a.site, tries });
       avoid.add(a.site);
       s.tries.delete(a.site);
       return;                                                      // re-plan next frame
     }
     s.action = a;
-    s.phase = 'travel';
+    setPhase('travel', 'planned');
     status(describe(a));
   }
 
@@ -135,6 +163,7 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
     if (s.mode === 'guide' || !s.allowShortcuts) {
       return stop('needs-shortcut', { why: 'This step has no route a player could walk (a mini-game or puzzle). Use “Do it for me” to skip it.' });
     }
+    L.warn('shortcut: setting the needed state directly', { cond, ctx });
     if (!world.apply(cond, ctx || {})) return stop('stuck', { why: 'This step depends on something that cannot be set directly.' });
     notify('Skipped a mini-game or puzzle step.');
     s.wait = SETTLE_FRAMES;
@@ -150,15 +179,18 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
 
   function travel() {
     const target = targetMap(s.action);
-    if ($gameMap.mapId() === target) { s.phase = 'approach'; return; }
+    if ($gameMap.mapId() === target) { setPhase('approach', 'on the target map'); return; }
     if (s.m.travel === 'warp') return warpTo(target, s.action.entry);
     const chain = nav.route(links, $gameMap.mapId(), target, linkUsable);
     if (!chain) {
+      L.warn('no walking route between maps', { from: $gameMap.mapId(), to: target });
+      if (s.mode === 'guide') return stop('stuck', { why: 'There is no walkable way from here to there. Use “Do it for me” to jump there.' });
       notify('No walking route from here, so it jumped there instead.');
       return warpTo(target, s.action.entry);
     }
     status(`${describe(s.action)} · ${chain.length} area${chain.length > 1 ? 's' : ''} away`);
-    walkToEvent(chain[0].ev, chain[0].trig, () => { s.phase = 'plan'; });   // the door takes us on
+    L.debug('route', { chain: chain.map((l) => ({ map: l.map, ev: l.ev, to: l.to })) });
+    walkToEvent(chain[0].ev, chain[0].trig, 'door', () => setPhase('plan', 'went through a door'));   // the door takes us on
   }
 
   function linkUsable(l) {
@@ -180,8 +212,9 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
       const door = chain && chain.length ? chain[chain.length - 1] : links.find((l) => l.to === mapId);
       if (door) { x = door.tx; y = door.ty; d = 0; } else if (entry.kind === 'page') { x = entry.x; y = entry.y; } else { x = $gamePlayer.x; y = $gamePlayer.y; }
     }
+    L.info('warp', { to: mapId, x, y, entry: entry.kind });
     $gamePlayer.reserveTransfer(mapId, x, y, d, 0);
-    s.phase = 'plan';                                       // arrival may change things: re-plan
+    setPhase('plan', 'warped');                             // arrival may change things: re-plan
     s.wait = SETTLE_FRAMES;
   }
 
@@ -193,79 +226,73 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
     const ev = e.kind === 'page' && $gameMap.event(e.ev);
     if (!ev || e.trig >= 3) {                               // cutscenes: leave the hero where the door put him
       if (s.mode === 'guide') return stop('arrived', { why: 'This is the place. Have a look around.' });
-      s.phase = 'run';
+      setPhase('run', 'cutscene or phone');
       return;
     }
     const touch = e.trig === 1 || e.trig === 2;
     if (s.mode === 'guide') {
-      return walkToEvent(e.ev, e.trig, () => stop('arrived', { why: touch ? 'Step forward to continue.' : 'Interact here to continue.' }));
+      return walkToEvent(e.ev, e.trig, 'target', () => stop('arrived', { why: touch ? 'Step forward to continue.' : 'Interact here to continue.' }));
     }
     const spot = nav.freeTileNear(ev.x, ev.y);
     if (!touch || ev.x !== $gamePlayer.x || ev.y !== $gamePlayer.y) {
+      L.debug('placed beside the event', { ev: e.ev, spot });
       $gamePlayer.locate(spot.x, spot.y);
       $gamePlayer.setDirection(spot.d);
     }
-    s.phase = 'run';
+    setPhase('run', 'next to it');
   }
 
   // ---------------------------------------------------------------- walking
-  function walkToEvent(evId, trig, done) {
-    const ev = $gameMap.event(evId);
-    if (!ev) return done();
-    const onto = (trig === 1 || trig === 2) && ($gameMap.isPassable(ev.x, ev.y, 2) || ev.isThrough() || !ev.isNormalPriority());
-    const goal = onto ? nav.ontoGoal(ev.x, ev.y) : nav.adjacentGoal(ev.x, ev.y);
-    s.walk = { evId, trig, onto, goal, done, path: null, at: null, still: 0, repaths: 0 };
-    control.direction = nextStep;
-  }
-
-  function nextStep() {
-    const w = s && s.walk;
-    if (!w || gameBusy()) return 0;
-    const here = `${$gamePlayer.x},${$gamePlayer.y}`;
-    if (!w.path || here !== w.at) {
-      w.path = nav.pathTo(w.goal);
-      w.repaths++;
-      if (!w.path) return 0;
-    }
-    const d = w.path.shift();
-    if (!d) return 0;
-    w.at = `${$gamePlayer.x + nav.DX[d]},${$gamePlayer.y + nav.DY[d]}`;
-    return d;
+  // Walking itself is the walker's job (./walker.js); this decides what a walk is
+  // for and what to do when it ends.
+  function walkToEvent(evId, trig, kind, done) {
+    const key = `${$gameMap.mapId()}:${evId}`;
+    const n = (s.walks.get(key) || 0) + 1;
+    s.walks.set(key, n);
+    if (n > MAX_WALKS) return walkFailed('repeated', kind);       // never circle the same spot forever
+    if (!walker.start({ evId, trig, label: `${kind} ${key}` })) return done();
+    s.walk = { evId, trig, kind, done };
   }
 
   function walkTick() {
-    const w = s.walk, ev = $gameMap.event(w.evId);
-    if (gameBusy() || !ev) { stopWalking(); s.wait = SETTLE_FRAMES; return; }   // a door or event took over
-    if ($gamePlayer.isMoving()) { w.still = 0; return; }
-    if (w.goal($gamePlayer.x, $gamePlayer.y)) {
-      const d = nav.directionTowards($gamePlayer.x, $gamePlayer.y, ev.x, ev.y);
-      if (d) $gamePlayer.setDirection(d);
-      stopWalking();
-      if (s.phase === 'travel') {                           // a door: use it like a player would
-        if (w.trig === 0) ev.start();
-        else if (!w.onto && d) $gamePlayer.moveStraight(d);
-        s.wait = SETTLE_FRAMES;
+    const w = s.walk;
+    const r = walker.tick();
+    switch (r.status) {
+      case 'walking': return;
+      case 'interrupted': s.walk = null; s.wait = SETTLE_FRAMES; return;   // a door or event took over
+      case 'failed': s.walk = null; return walkFailed(r.why, w.kind);
+      case 'arrived': {
+        s.walk = null;
+        if (s.phase === 'travel') {                         // a door: use it like a player would
+          if (w.trig === 0) r.ev.start();
+          else if (!r.onto && r.dir) $gamePlayer.moveStraight(r.dir);
+          s.wait = SETTLE_FRAMES;
+        }
+        return w.done();
       }
-      return w.done();
+      default: s.walk = null;
     }
-    if (++w.still > STUCK_FRAMES) {
-      if (w.repaths > 8 || !nav.pathTo(w.goal)) {
-        stopWalking();
-        notify('The way is blocked, so it jumped ahead.');
-        const spot = nav.freeTileNear(ev.x, ev.y);
-        $gamePlayer.locate(spot.x, spot.y);
-        $gamePlayer.setDirection(spot.d);
-        s.wait = SETTLE_FRAMES;
-        return;
-      }
-      w.path = null;
-      w.still = 0;
+  }
+
+  // The walk can't get there. Show the way: say so and hand back control (no
+  // teleporting, no retry loop). Other modes: jump there and carry on.
+  function walkFailed(why, kind) {
+    const where = s.action ? describe(s.action).replace(/^(Heading|Going) to /, '') : 'there';
+    if (s.mode === 'guide') {
+      const text = why === 'blocked' || why === 'stuck'
+        ? `Something is in the way and there is no way round it to ${where}. Walk the last bit yourself, or use “Do it for me”.`
+        : `No walkable way to ${where} was found from here. Use “Do it for me” to jump there.`;
+      return stop('stuck', { why: text, walkFailed: why, kind });
     }
+    notify('The way is blocked, so it jumped ahead.');
+    if (s.phase === 'travel') return warpTo(targetMap(s.action), s.action.entry);
+    setPhase('approach', `walk failed: ${why}`);
+    s.wait = SETTLE_FRAMES;
   }
 
   function stopWalking() {
     if (s) s.walk = null;
-    control.direction = null;
+    walker.stop();
   }
 
   // ---------------------------------------------------------------- running
@@ -283,8 +310,9 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
     const list = e.kind === 'page' ? pageList(e) : $dataCommonEvents[e.ce] && $dataCommonEvents[e.ce].list;
     s.tries.set(a.site, (s.tries.get(a.site) || 0) + 1);
     s.runs++;
-    s.phase = 'plan';
+    setPhase('plan', 'ran the event');
     s.wait = SETTLE_FRAMES;
+    L.info('run event', { action: summary(a), answers: [...answers], choices: control.choices, found: !!list, try: s.tries.get(a.site), run: s.runs });
     if (!list) return;
     $gameMap._interpreter.setup(list, e.kind === 'page' ? e.ev : 0);
   }
@@ -316,6 +344,9 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
     start, stop,
     isActive: () => !!s,
     state: () => s && { mode: s.mode, status: s.status, objective: s.objective, runs: s.runs },
+    // Everything about the current run, for the debug log's context.
+    debugState: () => s && { mode: s.mode, phase: s.phase, status: s.status, step: s.objective.step, runs: s.runs, wait: s.wait,
+      action: summary(s.action), walk: walker.state() },
   };
 }
 

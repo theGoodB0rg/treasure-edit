@@ -2,6 +2,12 @@
 // Engine hooks. Each one is inert unless `control` (owned by the autopilot) asks
 // for something, so the game behaves exactly as before when the companion is idle.
 /* global Game_Interpreter, Game_Player, Window_Message, Scene_Map, SceneManager, $gameMessage, $gameVariables */
+const { wrap } = require('./patch');
+const log = require('./log');
+const solid = require('./solid');
+const trace = require('./trace');
+
+const L = log.scope('menu');
 
 const control = {
   paused: false,        // freeze the game (companion panel open)
@@ -13,11 +19,6 @@ const control = {
   direction: null,      // () => 0..8: walking direction supplier
   onMapUpdate: null,    // per-frame callback while on the map
 };
-
-function wrap(owner, name, make) {
-  const original = owner[name];
-  owner[name] = make(original);
-}
 
 // Index of `sub` inside `arr` as a contiguous run (menus may be merged by the
 // game's Choices plugin, which appends consecutive menus into one).
@@ -41,6 +42,9 @@ function install() {
       if (at >= 0) { pick = c.n < 0 ? $gameMessage.choiceCancelType() : at + c.n; break; }
     }
     if (pick === null && control.autoChoose) pick = Math.max(0, $gameMessage.choiceDefaultType());
+    if (pick !== null || control.choices.length) {
+      L.info(pick === null ? 'menu shown, no planned answer' : 'menu answered', { options, pick, planned: control.choices, autoChoose: control.autoChoose });
+    }
     if (pick !== null) {
       $gameMessage.onChoice(pick);
       $gameMessage.clear();
@@ -51,11 +55,12 @@ function install() {
   const answer = (original) => function (params) {
     const queue = control.answers.get(params[0]);
     if (queue && queue.length) {
+      L.info('prompt answered from plan', { variable: params[0], value: queue[0] });
       $gameVariables.setValue(params[0], queue.shift());
       $gameMessage.clear();
       return;
     }
-    if (control.autoChoose) { $gameVariables.setValue(params[0], 0); $gameMessage.clear(); return; }
+    if (control.autoChoose) { L.info('prompt answered with 0 (no plan)', { variable: params[0] }); $gameVariables.setValue(params[0], 0); $gameMessage.clear(); return; }
     original.call(this, params);
   };
   wrap(Game_Interpreter.prototype, 'setupItemChoice', answer);
@@ -103,8 +108,12 @@ function install() {
 
   wrap(Scene_Map.prototype, 'update', (original) => function () {
     original.call(this);
+    log.guard('solid', 'solid guard', solid.update);
     if (control.onMapUpdate) control.onMapUpdate(this);
   });
+
+  solid.install();
+  trace.install();
 }
 
 module.exports = { control, install };

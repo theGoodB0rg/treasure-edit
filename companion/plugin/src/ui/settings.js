@@ -1,7 +1,7 @@
 'use strict';
 // Persistent companion preferences.
 const KEY = 'NadiaPlus Settings';
-const DEFAULTS = { allowShortcuts: true, travel: 'warp', fab: null };
+const DEFAULTS = { allowShortcuts: true, travel: 'warp', fab: null, keepSolid: true, verboseLog: true };
 
 let values = null;
 

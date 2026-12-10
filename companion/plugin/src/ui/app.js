@@ -28,7 +28,7 @@ function createApp(services, control) {
   function render() {
     tabButtons.forEach((b) => b.classList.toggle('on', b.dataset.tab === current));
     let view;
-    try { view = tabs[current](api); } catch (e) { view = h('div', { class: 'empty' }, 'Something went wrong: ' + e.message); console.error(e); }
+    try { view = tabs[current](api); } catch (e) { view = h('div', { class: 'empty' }, 'Something went wrong: ' + e.message); services.log.scope('ui').error(`${current} tab failed to render`, e); }
     replace(body, view);
     body.scrollTop = 0;
   }

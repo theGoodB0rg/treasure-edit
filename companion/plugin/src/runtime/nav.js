@@ -9,8 +9,11 @@ const REVERSE = { 2: 8, 4: 6, 6: 4, 8: 2 };
 
 // Breadth-first search from the player to the nearest tile accepted by `isGoal`,
 // using the engine's own passability (tiles, events, through flags).
+// `blocked` holds steps ("x,y,d") that failed when actually tried: something the
+// map data does not show (a moving NPC, a plugin's rule) is in the way there.
 // Returns a list of directions, [] when already there, or null.
-function pathTo(isGoal, limit = 40000) {
+const edgeKey = (x, y, d) => `${x},${y},${d}`;
+function pathTo(isGoal, blocked = null, limit = 40000) {
   const sx = $gamePlayer.x, sy = $gamePlayer.y, w = $gameMap.width();
   const key = (x, y) => y * w + x;
   if (isGoal(sx, sy)) return [];
@@ -19,6 +22,7 @@ function pathTo(isGoal, limit = 40000) {
   for (let head = 0; head < queue.length && prev.size < limit; head++) {
     const [x, y] = queue[head];
     for (const d of DIRS) {
+      if (blocked && blocked.has(edgeKey(x, y, d))) continue;
       if (!$gamePlayer.canPass(x, y, d)) continue;
       const nx = $gameMap.roundXWithDirection(x, d), ny = $gameMap.roundYWithDirection(y, d);
       const k = key(nx, ny);
@@ -92,4 +96,4 @@ function route(links, from, to, usable) {
   return null;
 }
 
-module.exports = { pathTo, adjacentGoal, ontoGoal, directionTowards, freeTileNear, buildLinks, route, DX, DY };
+module.exports = { pathTo, edgeKey, adjacentGoal, ontoGoal, directionTowards, freeTileNear, buildLinks, route, DX, DY };

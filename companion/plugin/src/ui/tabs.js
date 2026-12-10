@@ -146,12 +146,19 @@ function saves(app) {
 
 // ------------------------------------------------------------------ Tools
 function tools(app) {
-  const { editor, about } = app.services;
-  const toggle = (key) => {
+  const { editor, about, log, solid, host } = app.services;
+  const toggle = (key, onChange) => {
     const el = h('button', { class: 'toggle' + (settings.get(key) ? ' on' : ''), role: 'switch', 'aria-checked': String(!!settings.get(key)),
-      onclick: () => { settings.set(key, !settings.get(key)); el.classList.toggle('on'); el.setAttribute('aria-checked', String(settings.get(key))); } });
+      onclick: () => {
+        settings.set(key, !settings.get(key));
+        el.classList.toggle('on');
+        el.setAttribute('aria-checked', String(settings.get(key)));
+        if (onChange) onChange(settings.get(key));
+      } });
     return el;
   };
+  const setting = (title, sub, control) => h('div', { class: 'item' },
+    h('div', { class: 'grow' }, h('div', { class: 'name' }, title), h('div', { class: 'sub' }, sub)), control);
   const seg = (key, options) => {
     const wrap = h('div', { class: 'seg' });
     const render = () => replace(wrap, options.map(([v, label]) => h('button', { class: settings.get(key) === v ? 'on' : '', onclick: () => { settings.set(key, v); render(); } }, label)));
@@ -179,14 +186,34 @@ function tools(app) {
   return h('div', {},
     h('span', { class: 'eyebrow' }, 'Autopilot'),
     h('div', { class: 'card stack' },
-      h('div', { class: 'item' }, h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Skip puzzles and mini-games'),
-        h('div', { class: 'sub' }, 'Only when there is no other way through')), toggle('allowShortcuts')),
-      h('div', { class: 'item' }, h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Getting there'),
-        h('div', { class: 'sub' }, 'For “Do it for me”')), seg('travel', [['warp', 'Teleport'], ['walk', 'Walk']]))),
+      setting('Skip puzzles and mini-games', 'Only when there is no other way through', toggle('allowShortcuts')),
+      setting('Getting there', 'For “Do it for me”', seg('travel', [['warp', 'Teleport'], ['walk', 'Walk']])),
+      setting('Keep the hero solid', 'Stops walking through walls after a cut-short scene', toggle('keepSolid', (on) => { solid.state.enabled = on; }))),
+    debugLog(app, log, host, toggle, setting),
     h('div', { class: 'section' }, h('span', { class: 'eyebrow' }, 'Switches & variables'),
       h('div', { class: 'search-wrap' }, icon('search'), h('input', { class: 'search', placeholder: 'Search by name or number', oninput: (e) => search(e.target.value) })),
       results),
     h('div', { class: 'section hint' }, about()));
+}
+
+// Debug log: what went wrong lately, and the whole log as a file to send for debugging.
+function debugLog(app, log, host, toggle, setting) {
+  const c = log.counts();
+  const recent = log.recent('warn', 8).reverse();
+  const save = async () => {
+    const name = `nadia-plus-log-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.txt`;
+    if (await host.saveFile(name, log.exportText(app.services.about()), 'text/plain')) app.toast('Debug log saved.');
+  };
+  return h('div', { class: 'section' }, h('span', { class: 'eyebrow' }, 'Debug log'),
+    h('div', { class: 'card stack' },
+      h('div', { class: 'sub' }, `${c.error} errors · ${c.warn} warnings · ${c.info + c.debug} other entries this session`),
+      recent.length ? h('div', { class: 'list' }, recent.map((e) => h('div', { class: 'item' },
+        h('div', { class: 'grow' }, h('div', { class: 'name' }, `${e.level === 'error' ? '⛔' : '⚠'} ${e.cat}: ${e.msg}`),
+          h('div', { class: 'sub' }, new Date(e.at).toLocaleTimeString()))))) : h('div', { class: 'sub' }, 'No problems logged.'),
+      setting('Verbose', 'Also copy step-by-step detail to logcat', toggle('verboseLog', (on) => log.setMirror(on ? 'debug' : 'info'))),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn secondary', onclick: save }, icon('download'), 'Save log'),
+        confirmButton('btn ghost', 'Clear', 'Clear the log?', () => { log.clear(); app.refresh(); }))));
 }
 
 module.exports = { quest, items, saves, tools };

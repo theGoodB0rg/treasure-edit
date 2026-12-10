@@ -4,6 +4,9 @@
 /* global Game_Interpreter, $gameVariables, $gameSwitches, $gameSelfSwitches, $gameParty,
    $gameMap, $gamePlayer, $dataItems, $dataWeapons, $dataArmors */
 const C = require('../core/conditions');
+const L = require('./log').scope('world');
+
+const failedTests = new Set();   // each broken condition is logged once, not every frame
 
 const probe = new Game_Interpreter();
 
@@ -20,6 +23,8 @@ function engineTest(params, ctx) {
     probe.command111();
     return !!probe._branch[0];
   } catch (e) {
+    const key = JSON.stringify(params);
+    if (!failedTests.has(key)) { failedTests.add(key); L.warn('a game condition could not be evaluated; treated as unknown', { params, ctx, error: e }); }
     return null;
   }
 }
@@ -64,7 +69,8 @@ function test(cond, ctx = {}) {
 // (A map requirement is the executor's job: it travels there.)
 function apply(cond, ctx = {}) {
   const a = C.satisfy(cond, current(cond, ctx));
-  if (!a) return false;
+  if (!a) { L.warn('cannot set this condition directly', { cond, ctx }); return false; }
+  L.info(`set ${a.kind}`, { cond, ctx, change: a });
   switch (a.kind) {
     case 'switch': $gameSwitches.setValue(a.id, a.value); break;
     case 'variable': $gameVariables.setValue(a.id, a.value); break;

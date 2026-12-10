@@ -58,8 +58,13 @@ plugin/src/core/  pure, tested offline (companion/test)
 plugin/src/runtime/  in game
   autopilot.js      closed loop: plan, travel, approach, run, settle, re-plan;
                     avoids events that don't make progress; stops when the goal holds
+  walker.js         walks to an event like a d-pad player; routes around steps that
+                    fail when tried, and fails with a reason instead of retrying forever
   hooks.js          menu answers, item prompts, auto-advancing text, game speed,
                     walking input, pause; all inert while the autopilot is idle
+  solid.js          undoes a "Through ON" a cut-short cutscene left on the hero
+  log.js, trace.js  the debug log (below) and read-only tracing of the engine
+  patch.js          the one helper every engine hook is built with
 android/          WebView shell serving the game out of its APK (with video Range support)
 ```
 
@@ -71,13 +76,42 @@ Coverage, from a mid-game save: `node companion/test/simulate.js` walks the rest
 the story with the planner; 358 of 361 objectives complete through the game's own
 events.
 
+## The hero walks through walls
+
+Cutscenes turn the hero's *Through* on with a move route and off again later. If a
+scene is cut short (warped past, skipped, stopped), the hero stays in Through, and
+the flag is saved with the game. A ghosting hero never bumps into doors, so doors and
+people need repeated taps. Nadia+ turns Through off again once the game is idle (no
+event, message or scripted move running). The setting is **Tools → Keep the hero solid**, on by default.
+Every Through change is logged along with the event that made it.
+
+## Debug log
+
+Everything the companion decides (plans, phases, walks, bumps, warps, shortcuts,
+menu answers) and everything the game does that matters (transfers, map loads,
+events, saves, Through changes) is logged. Every warning and error carries the
+game state at that moment. Uncaught errors, failed promises and the engine's own
+error screen are logged too. Identical entries in a row fold into one with a count.
+
+- On the phone: **Tools → Debug log** lists recent problems; **Save log** writes the whole log as a file.
+- From a PC: `node companion/tools/pull-log.js [--logcat]` → `work/logs/`. If the app
+  is not running, it takes the logcat dump instead.
+- Live: `adb logcat -s NadiaConsole` (every entry carries an `[NP]` prefix; switch
+  **Verbose** off to drop the step-by-step detail).
+- The previous session's log is kept, so a crash can be read after a restart.
+- In code: `log.scope('area').info/warn/error(msg, data)`, `log.guard(...)` around
+  risky calls, `log.traceCalls(area, module, [names])` to trace a module's API, and one
+  line in `trace.js` to trace another engine method.
+
 ## Tests
 
 ```bash
+node companion/test/walker.test.js     # walking, bumping, giving up, the solid guard (offline)
+node companion/test/log.test.js        # debug log
 D=work/apk/x/assets/data
 node companion/test/plan-cli.js $D companion/dist/questgraph.json saves.json "RPG File2"   # current plan
 node companion/test/simulate.js $D companion/dist/questgraph.json saves.json "RPG File2"   # coverage
 ```
 
 `companion/android/test/cdp-eval.js` evaluates JS inside the running app over
-DevTools (`adb forward tcp:9333 localabstract:webview_devtools_remote_<pid>`).
+DevTools (built on `companion/tools/devtools.js`) (`adb forward tcp:9333 localabstract:webview_devtools_remote_<pid>`).
