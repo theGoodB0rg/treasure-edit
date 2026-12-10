@@ -16,7 +16,7 @@ function setup(rows, { hidden = [], events = {} } = {}) {
 
   const evs = {};
   for (const [id, e] of Object.entries(events)) {
-    evs[id] = { x: e.x, y: e.y, isThrough: () => false, isNormalPriority: () => e.solid !== false, start() { this.started = true; } };
+    evs[id] = { x: e.x, y: e.y, eventId: () => Number(id), isThrough: () => false, isNormalPriority: () => e.solid !== false, start() { this.started = true; } };
   }
   const solidEvent = (x, y) => Object.values(evs).some((e) => e.x === x && e.y === y && e.isNormalPriority());
   const player = {
@@ -37,6 +37,8 @@ function setup(rows, { hidden = [], events = {} } = {}) {
     setDirection(d) { this.dir = d; },
     direction() { return this.dir; },
     isTransferring: () => false,
+    isThrough() { return this._through; },
+    locate(x, y) { this.x = x; this.y = y; },
     isInVehicle: () => false,
     setThrough(on) { this._through = on; },
   };
@@ -46,6 +48,10 @@ function setup(rows, { hidden = [], events = {} } = {}) {
     $gameMap: {
       width: () => W, mapId: () => 1, event: (id) => evs[id],
       isEventRunning: () => false,
+      isValid: (x, y) => x >= 0 && y >= 0 && x < W && y < H,
+      eventsXy: (x, y) => Object.values(evs).filter((e) => e.x === x && e.y === y),
+      eventsXyNt: (x, y) => Object.values(evs).filter((e) => e.x === x && e.y === y && !e.isThrough()),
+      _interpreter: { isRunning: () => false },
       isPassable: (x, y) => !wall(x, y),
       roundXWithDirection: (x, d) => x + DX[d], roundYWithDirection: (y, d) => y + DY[d],
     },
@@ -69,7 +75,8 @@ function walk(control, walker, maxFrames = 20000) {
 
 const fresh = () => {
   for (const k of Object.keys(require.cache)) if (k.includes('runtime')) delete require.cache[k];
-  return { createWalker: require('../plugin/src/runtime/walker').createWalker, solid: require('../plugin/src/runtime/solid') };
+  return { createWalker: require('../plugin/src/runtime/walker').createWalker, solid: require('../plugin/src/runtime/solid'),
+    rescue: require('../plugin/src/runtime/rescue'), nav: require('../plugin/src/runtime/nav') };
 };
 
 const tests = {
@@ -197,6 +204,48 @@ const tests = {
     player._moveRouteForcing = false;
     for (let i = 0; i < 100; i++) solid.update();
     assert.strictEqual(player._through, true, 'when switched off');
+  },
+
+  'a hero placed inside an object is moved to the nearest free tile'() {
+    // The hidden-key spot on map 83: the hero was teleported onto a solid object.
+    const { player } = setup([
+      '#######',
+      '#..#..#',
+      '#..S..#',
+      '#######'], { events: { 17: { x: 3, y: 2 } } });
+    // Inside the object: no step out of it or into it.
+    const pass = player.canPass;
+    player.canPass = function (x, y, d) {
+      const nx = x + ({ 4: -1, 6: 1 }[d] || 0), ny = y + ({ 2: 1, 8: -1 }[d] || 0);
+      return !(x === 3 && y === 2) && !(nx === 3 && ny === 2) && pass.call(this, x, y, d);
+    };
+    const { rescue } = fresh();
+    let moved = false;
+    for (let i = 0; i < rescue.LIMITS.boxedIn + 1; i++) moved = rescue.update() || moved;
+    assert.ok(moved, 'rescued');
+    assert.notDeepStrictEqual([player.x, player.y], [3, 2]);
+    assert.strictEqual(player.y, 2, 'stays on the same row when it can');
+    assert.strictEqual(player.dir, player.x < 3 ? 6 : 4, 'faces the object');
+  },
+
+  'the free tile beside an event is never the event itself'() {
+    setup([
+      '#####',
+      '#S..#',
+      '#####'], { events: { 1: { x: 3, y: 1 } } });
+    const { nav } = fresh();
+    // Nothing free directly beside (3,1) except (2,1): that one must be chosen.
+    const spot = nav.freeTileNear(3, 1);
+    assert.deepStrictEqual([spot.x, spot.y, spot.d], [2, 1, 6]);
+  },
+
+  'a cutscene stuck on a blocked scripted walk is let through'() {
+    const { player } = setup(['#S#']);
+    const { rescue } = fresh();
+    player._moveRoute = { list: [{ code: 4 }, { code: 0 }], repeat: false, skippable: false, wait: true };
+    global.$gameMap._interpreter = { isRunning: () => true, _waitMode: 'route', _character: player, _eventId: 10, _index: 0 };
+    for (let i = 0; i <= rescue.LIMITS.routeStall; i++) rescue.update();
+    assert.strictEqual(player._moveRoute.skippable, true);
   },
 };
 

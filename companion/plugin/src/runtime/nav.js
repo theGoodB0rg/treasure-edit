@@ -51,14 +51,37 @@ function directionTowards(x, y, tx, ty) {
   return 0;
 }
 
+// Tiles the hero can stand on and walk away from (never inside an object).
+const canLeave = (x, y) => DIRS.some((d) => $gamePlayer.canPass(x, y, d));
+const solidEventAt = (x, y) => $gameMap.eventsXyNt(x, y).some((e) => e.isNormalPriority());
+
+// The nearest tile (by steps on the grid) the hero could stand on and walk away from.
+function nearestFreeTile(sx, sy, radius = 12) {
+  for (let r = 1; r <= radius; r++) {
+    let best = null;
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.abs(dx) + Math.abs(dy) !== r) continue;
+        const x = sx + dx, y = sy + dy;
+        if (!$gameMap.isValid(x, y) || solidEventAt(x, y) || !canLeave(x, y)) continue;
+        if (!best || Math.abs(dy) < Math.abs(best.dy)) best = { x, y, dy };   // prefer the same row
+      }
+    }
+    if (best) return best;
+  }
+  return null;
+}
+
 // A free tile beside (tx, ty) for teleporting next to something.
 // Returns {x, y, d}: the tile and the direction that faces the target from it.
+// With nothing free beside it: the nearest free tile, never the target's own tile.
 function freeTileNear(tx, ty) {
-  for (const d of [2, 4, 6, 8]) {
+  for (const d of DIRS) {
     const x = tx + DX[d], y = ty + DY[d], face = REVERSE[d];
-    if ($gameMap.isValid(x, y) && $gameMap.isPassable(x, y, face) && !$gameMap.eventsXyNt(x, y).length) return { x, y, d: face };
+    if ($gameMap.isValid(x, y) && $gameMap.isPassable(x, y, face) && !$gameMap.eventsXyNt(x, y).length && canLeave(x, y)) return { x, y, d: face };
   }
-  return { x: tx, y: ty, d: 2 };
+  const near = nearestFreeTile(tx, ty);
+  return near ? { x: near.x, y: near.y, d: directionTowards(near.x, near.y, tx, ty) || 2 } : { x: $gamePlayer.x, y: $gamePlayer.y, d: $gamePlayer.direction() };
 }
 
 // Map-to-map links from the quest graph: event pages that transfer the player.
@@ -96,4 +119,4 @@ function route(links, from, to, usable) {
   return null;
 }
 
-module.exports = { pathTo, edgeKey, adjacentGoal, ontoGoal, directionTowards, freeTileNear, buildLinks, route, DX, DY };
+module.exports = { pathTo, edgeKey, canLeave, nearestFreeTile, adjacentGoal, ontoGoal, directionTowards, freeTileNear, buildLinks, route, DX, DY };

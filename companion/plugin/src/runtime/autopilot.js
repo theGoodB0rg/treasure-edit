@@ -25,7 +25,6 @@ const SETTLE_FRAMES = 20;      // idle frames after a run/transfer before judgin
 const MAX_TRIES = 3;           // runs of the same event without progress before avoiding it
 const MAX_RUNS = 60;           // safety stop for one objective
 const MAX_WALKS = 4;           // walks to the same place in one objective before treating it as unreachable
-const ROUTE_STALL_FRAMES = 120; // frames a cutscene may wait on a blocked scripted walk
 
 const MODES = {
   guide: { speed: 1, autoText: 'off', autoChoose: false, travel: 'walk' },
@@ -56,7 +55,7 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
     snapshots.take(`Before “${objective.text.slice(0, 40)}…”`);
     const m = { ...MODES[mode], ...(opts.travel ? { travel: opts.travel } : {}) };
     s = { mode, m, objective, goal: objective.goal, phase: 'plan', wait: 0, runs: 0, tries: new Map(),
-      action: null, walk: null, walks: new Map(), stall: 0, allowShortcuts: opts.allowShortcuts !== false,
+      action: null, walk: null, walks: new Map(), allowShortcuts: opts.allowShortcuts !== false,
       saved: { skip: graph.skipSwitch ? $gameSwitches.value(graph.skipSwitch) : null, volume: AudioManager.masterVolume } };
     Object.assign(control, { speed: m.speed, autoText: m.autoText, autoChoose: m.autoChoose, choices: [], answers: new Map() });
     if (m.mute) AudioManager.masterVolume = 0;
@@ -100,8 +99,7 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
     if (!sceneReady()) return;
     if (s.walk) return walkTick();
     if (gameBusy()) {
-      s.wait = SETTLE_FRAMES;
-      unstickRoutes();
+      s.wait = SETTLE_FRAMES;                              // blocked scripted walks: see rescue.js
       if (s.mode !== 'guide') status(s.mode === 'instant' ? 'Skipping through…' : 'Playing it out…');
       return;
     }
@@ -122,21 +120,6 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
     if (world.test(s.goal) === true) return true;
     const now = quest.current();
     return !now || now.step !== s.objective.step;
-  }
-
-  // A cutscene waiting on a scripted walk that can never finish (someone in the way)
-  // would wait forever. After a while, let the blocked step be skipped, the way the
-  // event editor's "skip if cannot move" option does.
-  function unstickRoutes() {
-    let it = $gameMap._interpreter;
-    while (it._childInterpreter && it._childInterpreter.isRunning()) it = it._childInterpreter;
-    const ch = it._waitMode === 'route' && it._character;
-    if (!ch || ch.isMoving()) { s.stall = 0; return; }
-    if (++s.stall > ROUTE_STALL_FRAMES && ch._moveRoute && !ch._moveRoute.skippable) {
-      L.warn('a scripted walk was blocked; letting it skip the blocked step', { character: ch === $gamePlayer ? 'hero' : ch._eventId, at: [ch.x, ch.y] });
-      ch._moveRoute = { ...ch._moveRoute, skippable: true };
-      s.stall = 0;
-    }
   }
 
   // ---------------------------------------------------------------- planning
@@ -202,17 +185,16 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
     return planner.localRequirements(l.site).req.every((r) => world.test(r, ctx) !== false);
   }
 
-  // Teleport to a map. Things you walk up to: next to them. Cutscenes that start on
-  // entering (autorun/parallel pages, common events): through the map's real entrance,
-  // because their scripted walks assume the player came in by the door.
+  // Teleport to a map, always through its real entrance when it has one: scenes that
+  // start on arrival walk the hero from the door, and an event's own tile may be
+  // inside an object. Placing the hero beside the target is approach()'s job, on
+  // the loaded map, once any arrival scene has played.
   function warpTo(mapId, entry) {
-    let x, y, d = 2;
-    if (entry.kind === 'page' && entry.trig <= 2) { x = entry.x; y = entry.y; } else {
-      const chain = nav.route(links, $gameMap.mapId(), mapId, linkUsable);
-      const door = chain && chain.length ? chain[chain.length - 1] : links.find((l) => l.to === mapId);
-      if (door) { x = door.tx; y = door.ty; d = 0; } else if (entry.kind === 'page') { x = entry.x; y = entry.y; } else { x = $gamePlayer.x; y = $gamePlayer.y; }
-    }
-    L.info('warp', { to: mapId, x, y, entry: entry.kind });
+    const chain = nav.route(links, $gameMap.mapId(), mapId, linkUsable);
+    const door = chain && chain.length ? chain[chain.length - 1] : links.find((l) => l.to === mapId);
+    let x, y, d = 2, via;
+    if (door) { x = door.tx; y = door.ty; d = 0; via = 'entrance'; } else if (entry.kind === 'page') { x = entry.x; y = entry.y; via = 'event tile (no entrance known)'; } else { x = $gamePlayer.x; y = $gamePlayer.y; via = 'same spot'; }
+    L.info('warp', { to: mapId, x, y, via, entry: entry.kind });
     $gamePlayer.reserveTransfer(mapId, x, y, d, 0);
     setPhase('plan', 'warped');                             // arrival may change things: re-plan
     s.wait = SETTLE_FRAMES;

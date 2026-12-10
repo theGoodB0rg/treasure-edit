@@ -5,7 +5,11 @@
 const { wrap } = require('./patch');
 const log = require('./log');
 const solid = require('./solid');
+const rescue = require('./rescue');
 const trace = require('./trace');
+
+// Safety checks run on every map frame, autopilot or not. Add new ones here.
+const FRAME_GUARDS = [['solid', solid.update], ['rescue', rescue.update]];
 
 const L = log.scope('menu');
 
@@ -108,7 +112,7 @@ function install() {
 
   wrap(Scene_Map.prototype, 'update', (original) => function () {
     original.call(this);
-    log.guard('solid', 'solid guard', solid.update);
+    for (const [name, fn] of FRAME_GUARDS) log.guard(name, `${name} guard`, fn);
     if (control.onMapUpdate) control.onMapUpdate(this);
   });
 
