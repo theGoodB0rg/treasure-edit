@@ -72,7 +72,7 @@ function build(dataDir) {
         const contIdx = conts.length;
         conts.push({ t: 'm', map: info.id, ev: ev.id, pg: pi, x: ev.x, y: ev.y, trig: pg.trigger,
           name: ev.name, req: pageReq(pg.conditions), through: pg.through || undefined,
-          img: pg.image && pg.image.characterName ? 1 : undefined });
+          img: (pg.image && pg.image.characterName) || undefined });   // picture file: tells a person from a door
         index(pg.list, contIdx);
       });
     }

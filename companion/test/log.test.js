@@ -1,7 +1,7 @@
 'use strict';
 // Offline tests for the debug log:  node companion/test/log.test.js
 const assert = require('assert');
-console.log = console.warn = console.error = () => {};
+const { run } = require('./run');
 const log = require('../plugin/src/runtime/log');
 
 const tests = {
@@ -41,9 +41,4 @@ const tests = {
   },
 };
 
-let failed = 0;
-for (const [name, fn] of Object.entries(tests)) {
-  try { fn(); process.stdout.write(`ok    ${name}\n`); } catch (e) { failed++; process.stdout.write(`FAIL  ${name}\n      ${e.message}\n`); }
-}
-process.stdout.write(`${Object.keys(tests).length - failed}/${Object.keys(tests).length} passed\n`);
-process.exit(failed ? 1 : 0);
+run(tests);

@@ -4,6 +4,7 @@
 // The fake map is a grid of walls; "hidden" tiles look free to the path search but
 // refuse the hero when he actually tries (what a wandering NPC or a plugin rule does).
 const assert = require('assert');
+const { run } = require('./run');
 
 function setup(rows, { hidden = [], events = {} } = {}) {
   const grid = rows.map((r) => r.split(''));
@@ -249,12 +250,4 @@ const tests = {
   },
 };
 
-// Keep the log quiet in tests.
-console.log = () => {}; console.warn = () => {}; console.error = () => {};
-const out = process.stdout;
-let failed = 0;
-for (const [name, fn] of Object.entries(tests)) {
-  try { fn(); out.write(`ok    ${name}\n`); } catch (e) { failed++; out.write(`FAIL  ${name}\n      ${e.message}\n`); }
-}
-out.write(`${Object.keys(tests).length - failed}/${Object.keys(tests).length} passed\n`);
-process.exit(failed ? 1 : 0);
+run(tests);

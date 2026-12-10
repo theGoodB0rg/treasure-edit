@@ -2,6 +2,7 @@
 // The current objective (read from the game's hint ladder) and where it leads.
 /* global $dataCommonEvents */
 const { currentObjective } = require('../core/objective');
+const { mapLabel } = require('../core/describe');
 
 function createQuest(graph, world, planner) {
   const ladder = () => $dataCommonEvents[graph.hintCe].list;
@@ -17,7 +18,7 @@ function createQuest(graph, world, planner) {
     const map = last && last.entry.kind === 'page' ? graph.maps[last.entry.map] : null;
     return {
       steps: p.actions.length,
-      place: map ? (map.d || map.n) : last ? 'Your phone' : null,
+      place: map ? mapLabel(map) : last ? 'Your phone' : null,
       skips: p.forced.length,
       possible: p.ok && p.actions.length > 0,
     };

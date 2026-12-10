@@ -225,7 +225,7 @@ function createPlanner(graph, world, opts = {}) {
 
       if (c.t === 'm') {
         local = { map: c.map, ev: c.ev };
-        entry = { kind: 'page', map: c.map, ev: c.ev, pg: c.pg, x: c.x, y: c.y, trig: c.trig, name: c.name };
+        entry = { kind: 'page', map: c.map, ev: c.ev, pg: c.pg, x: c.x, y: c.y, trig: c.trig, name: c.name, img: c.img };
       } else if (c.trig) {
         entry = { kind: 'ce', ce: c.ce, name: c.name };
       } else {
@@ -292,4 +292,12 @@ function createPlanner(graph, world, opts = {}) {
   return { plan, achievers, localRequirements };
 }
 
-module.exports = { createPlanner };
+// The map an action happens on: the event's map, or one its setup names (a common
+// event that must run on a certain map); otherwise wherever the player is.
+function actionMap(action, currentMap) {
+  if (action.entry && action.entry.kind === 'page') return action.entry.map;
+  const m = (action.setup || []).find((c) => c[0] === C.DATA && c[1] === 0);
+  return m ? C.satisfy(m, currentMap).value : currentMap;
+}
+
+module.exports = { createPlanner, actionMap };

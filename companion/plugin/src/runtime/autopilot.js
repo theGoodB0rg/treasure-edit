@@ -15,6 +15,7 @@
    SceneManager, AudioManager */
 const C = require('../core/conditions');
 const nav = require('./nav');
+const { actionMap } = require('../core/planner');
 const { inGame } = require('./scene');
 const { createWalker } = require('./walker');
 const log = require('./log');
@@ -32,8 +33,7 @@ const MODES = {
   instant: { speed: 6, autoText: 'instant', autoChoose: true, travel: 'warp', skipScenes: true, mute: true },
 };
 
-function createAutopilot({ graph, planner, world, quest, control, snapshots, avoid, notify, onFinish }) {
-  const links = nav.buildLinks(graph);
+function createAutopilot({ graph, gamedata, router, planner, world, quest, control, snapshots, avoid, notify, onFinish }) {
   const walker = createWalker(control);
   let s = null;                // state of the current run, null when idle
 
@@ -153,18 +153,11 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
   }
 
   // ---------------------------------------------------------------- moving around
-  // Map the action needs to be on: the event's map, or one named by its setup.
-  function targetMap(a) {
-    if (a.entry.kind === 'page') return a.entry.map;
-    const m = a.setup.find((c) => c[0] === C.DATA && c[1] === 0);
-    return m ? C.satisfy(m, $gameMap.mapId()).value : $gameMap.mapId();
-  }
-
   function travel() {
-    const target = targetMap(s.action);
+    const target = actionMap(s.action, $gameMap.mapId());
     if ($gameMap.mapId() === target) { setPhase('approach', 'on the target map'); return; }
     if (s.m.travel === 'warp') return warpTo(target, s.action.entry);
-    const chain = nav.route(links, $gameMap.mapId(), target, linkUsable);
+    const chain = router.chainTo(target);
     if (!chain) {
       L.warn('no walking route between maps', { from: $gameMap.mapId(), to: target });
       if (s.mode === 'guide') return stop('stuck', { why: 'There is no walkable way from here to there. Use “Do it for me” to jump there.' });
@@ -176,22 +169,12 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
     walkToEvent(chain[0].ev, chain[0].trig, 'door', () => setPhase('plan', 'went through a door'));   // the door takes us on
   }
 
-  function linkUsable(l) {
-    if (l.map === $gameMap.mapId()) {
-      const ev = $gameMap.event(l.ev);
-      return !!ev && ev._pageIndex === l.pg;
-    }
-    const ctx = { map: l.map, ev: l.ev };
-    return planner.localRequirements(l.site).req.every((r) => world.test(r, ctx) !== false);
-  }
-
   // Teleport to a map, always through its real entrance when it has one: scenes that
   // start on arrival walk the hero from the door, and an event's own tile may be
   // inside an object. Placing the hero beside the target is approach()'s job, on
   // the loaded map, once any arrival scene has played.
   function warpTo(mapId, entry) {
-    const chain = nav.route(links, $gameMap.mapId(), mapId, linkUsable);
-    const door = chain && chain.length ? chain[chain.length - 1] : links.find((l) => l.to === mapId);
+    const door = router.entranceTo(mapId);
     let x, y, d = 2, via;
     if (door) { x = door.tx; y = door.ty; d = 0; via = 'entrance'; } else if (entry.kind === 'page') { x = entry.x; y = entry.y; via = 'event tile (no entrance known)'; } else { x = $gamePlayer.x; y = $gamePlayer.y; via = 'same spot'; }
     L.info('warp', { to: mapId, x, y, via, entry: entry.kind });
@@ -267,7 +250,7 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
       return stop('stuck', { why: text, walkFailed: why, kind });
     }
     notify('The way is blocked, so it jumped ahead.');
-    if (s.phase === 'travel') return warpTo(targetMap(s.action), s.action.entry);
+    if (s.phase === 'travel') return warpTo(actionMap(s.action, $gameMap.mapId()), s.action.entry);
     setPhase('approach', `walk failed: ${why}`);
     s.wait = SETTLE_FRAMES;
   }
@@ -287,7 +270,7 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
       else if (c[0] === C.POS) world.apply(c, ctx);
     }
     control.answers = answers;
-    control.choices = a.choices.map(choiceOptions).filter(Boolean);
+    control.choices = a.choices.map(gamedata.choiceMenu).filter(Boolean);
     if (s.m.skipScenes && graph.skipSwitch) $gameSwitches.setValue(graph.skipSwitch, true);   // scenes may reset it
     const list = e.kind === 'page' ? pageList(e) : $dataCommonEvents[e.ce] && $dataCommonEvents[e.ce].list;
     s.tries.set(a.site, (s.tries.get(a.site) || 0) + 1);
@@ -304,22 +287,11 @@ function createAutopilot({ graph, planner, world, quest, control, snapshots, avo
     return ev && ev.pages[e.pg] && ev.pages[e.pg].list;
   }
 
-  // A planned choice as {options, n}: the menu's labels identify it at run time.
-  function choiceOptions(ch) {
-    const c = graph.conts[ch.cont];
-    const list = c.t === 'c' ? $dataCommonEvents[c.ce].list
-      : c.map === $gameMap.mapId() && $dataMap.events[c.ev] ? $dataMap.events[c.ev].pages[c.pg].list : null;
-    const cmd = list && list[ch.cmd];
-    return cmd && cmd.code === 102 ? { options: cmd.parameters[0], n: ch.n } : null;
-  }
-
   // ---------------------------------------------------------------- text
   function describe(a) {
     const e = a.entry;
     if (e.kind === 'ce') return 'Using your phone…';
-    const map = graph.maps[e.map];
-    const place = map ? (map.d || map.n) : 'somewhere';
-    return `${s.mode === 'guide' ? 'Heading to' : 'Going to'} ${place}`;
+    return `${s.mode === 'guide' ? 'Heading to' : 'Going to'} ${gamedata.mapName(e.map)}`;
   }
 
   return {

@@ -5,6 +5,7 @@ const { h, replace, isolate, icon } = require('./dom');
 const tabs = require('./tabs');
 const settings = require('./settings');
 const css = require('./styles.css');
+const { hintView } = require('./hint-view');
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const TABS = [['quest', 'Quest', 'quest'], ['items', 'Items', 'bag'], ['saves', 'Saves', 'save'], ['tools', 'Tools', 'tools']];
@@ -108,11 +109,13 @@ function createApp(services, control) {
   // ---------------------------------------------------------------- result card
   const note = h('div', { class: 'note glass', role: 'alert' });
   let noteTimer = null;
-  function card({ tone, title, text, actions }) {
+  const TONE_ICONS = { ok: 'check', warn: 'alert', hint: 'bulb' };
+  function card({ tone, title, text, body, actions }) {
     clearTimeout(noteTimer);
     replace(note,
-      h('div', { class: 'head-line' }, h('span', { class: 'badge ' + tone }, icon(tone === 'ok' ? 'check' : 'alert')), title),
+      h('div', { class: 'head-line' }, h('span', { class: 'badge ' + tone }, icon(TONE_ICONS[tone] || 'alert')), title),
       text && h('p', {}, text),
+      body,
       h('div', { class: 'row' }, actions.map(([label, cls, fn]) => h('button', { class: `btn ${cls}`, onclick: () => { hideCard(); if (fn) fn(); } }, label))));
     if (!note.isConnected) root.append(note);
     requestAnimationFrame(() => note.classList.add('show'));
@@ -141,21 +144,50 @@ function createApp(services, control) {
     }
   }
 
+  // ---------------------------------------------------------------- hints
+  // A hint card, and the marker on the map that stays after the card is closed.
+  function showHint(hint) {
+    const { hints, log } = services;
+    hints.show(hint);
+    fab.classList.toggle('hinting', hints.isShown() && !!hint.target);
+    const view = hintView(hint);
+    log.scope('ui').info('hint card', { kind: hint.kind, title: view.title });
+    const actions = [['Got it', 'primary']];
+    if (hint.kind === 'objective' && hint.now) actions.push(['Show the way', 'secondary', () => services.autopilot.start('guide')]);
+    if (hint.kind === 'event') actions.push(['What’s my next step?', 'secondary', () => showHint(hints.forObjective())]);
+    if (hint.target) actions.push(['Hide arrow', 'ghost', hideHint]);
+    card({ tone: 'hint', title: view.title, body: view.body, actions });
+  }
+  function hideHint() {
+    services.hints.hide();
+    fab.classList.remove('hinting');
+  }
+
   // ---------------------------------------------------------------- toast
+  // A short message; with an action it is a button for a little longer.
   const toastEl = h('div', { class: 'toast glass', role: 'status' });
-  let toastTimer = null;
-  function toast(text) {
+  let toastTimer = null, toastAction = null;
+  toastEl.addEventListener('click', () => {
+    if (!toastAction) return;
+    const fn = toastAction;
+    toastAction = null;
+    toastEl.classList.remove('show', 'action');
+    fn();
+  });
+  function toast(text, action) {
     toastEl.textContent = text;
+    toastAction = action || null;
+    toastEl.classList.toggle('action', !!action);
     if (!toastEl.isConnected) root.append(toastEl);
     requestAnimationFrame(() => toastEl.classList.add('show'));
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+    toastTimer = setTimeout(() => { toastEl.classList.remove('show'); toastAction = null; }, action ? 7000 : 2600);
   }
 
   root.append(fab);
   document.body.appendChild(root);
 
-  const api = { services, show, open, close, refresh: render, toast, showStatus, finished };
+  const api = { services, show, open, close, refresh: render, toast, showStatus, finished, showHint, hideHint };
   return api;
 }
 

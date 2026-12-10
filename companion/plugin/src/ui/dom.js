@@ -55,6 +55,7 @@ const PATHS = {
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
   download: '<path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/>',
   upload: '<path d="M12 20V9m-5 5 5-5 5 5M5 4h14"/>',
+  bulb: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z"/>',
 };
 
 function icon(name) {

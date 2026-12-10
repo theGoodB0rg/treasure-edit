@@ -13,6 +13,13 @@ companion:
     back control.
   - **Skip it** does the same with dialogue skipped, the game clock sped up and
     sound muted.
+- **Hints**: **Give me a hint** says the next step in plain words ("Use the Philweed
+  on the container", "Talk to Clare"): where it is, the item to use (✓ in your bag or
+  ✗ with where to get it), the answer to pick, and what comes after. A gold arrow marks
+  the spot on the map. In another area it points at the door that leads there, and
+  off screen it points from the edge. If you keep trying a door or object that still
+  needs something, **Stuck? Tap to see what this needs** explains exactly that thing,
+  or says it opens later in the story and points you to your real next step.
 - **Items**: money, every item's count, and the repo's `patches/*.json` as presets.
 - **Saves**: back up or restore every slot as one file (no adb), load or save slots,
   and undo points taken automatically before every autopilot run or preset.
@@ -52,12 +59,17 @@ analyzer/  build time: game data -> dist/questgraph.json
                     self switches, transfers, common event calls)
 plugin/src/core/  pure, tested offline (companion/test)
   objective.js      reads the hint ladder: current step and its goal
+  describe.js       plain-words steps and requirements for hints
   planner.js        goal regression: which event achieves the goal, what that
                     event needs (page conditions, branch conditions, a caller,
                     item prompts, a tile to stand on, a crafting recipe), recursively
 plugin/src/runtime/  in game
   autopilot.js      closed loop: plan, travel, approach, run, settle, re-plan;
                     avoids events that don't make progress; stops when the goal holds
+  hint.js           hints from the plan: next step, what a thing needs, stuck detection
+  marker.js         the arrow and ring drawn on the map
+  router.js         routes between maps through usable doors (autopilot and hints)
+  gamedata.js       names and menu labels from the game's data, shared
   walker.js         walks to an event like a d-pad player; routes around steps that
                     fail when tried, and fails with a reason instead of retrying forever
   hooks.js          menu answers, item prompts, auto-advancing text, game speed,
@@ -108,6 +120,8 @@ error screen are logged too. Identical entries in a row fold into one with a cou
 ```bash
 node companion/test/walker.test.js     # walking, bumping, giving up, the solid guard (offline)
 node companion/test/log.test.js        # debug log
+node companion/test/describe.test.js   # hint wording
+node companion/test/hint-cli.js $D companion/dist/questgraph.json saves.json "RPG File2" [--all]   # hints for a save
 D=work/apk/x/assets/data
 node companion/test/plan-cli.js $D companion/dist/questgraph.json saves.json "RPG File2"   # current plan
 node companion/test/simulate.js $D companion/dist/questgraph.json saves.json "RPG File2"   # coverage
